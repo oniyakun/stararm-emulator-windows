@@ -232,6 +232,13 @@ on early-init
     setprop ro.vendor.hwcomposer.display_finder_mode ${ro.boot.hardware.hwcomposer.display_finder_mode}
     mkdir /dev 0755 root root
     symlink /dev/ttyAMA1 /dev/hvc11
+    # run 48045784900 实证：HAL（user nobody）打开 /dev/hvc11 报 Permission denied
+    # (EACCES)。本 QEMU 用 PL011（ttyAMA1）而非 virtio-console，镜像 ueventd.rc 预置的
+    # /dev/hvc11 0666 节点不会被驱动创建，只能由本符号链接提供；而 ttyAMA1 的 DAC
+    # 权限对 nobody 不可读。init 内建 chmod 不受 DAC/SELinux 限制，early-init 直接
+    # 放开为 0666，保证 keymint-rust（oneshot，崩溃不重启）一次成功。
+    chmod 0666 /dev/ttyAMA1
+    chmod 0666 /dev/hvc11
 
 on post-fs
     # run fd3746a 实证：mesa EGL 已能 eglGetDisplay/Initialize，但 chooseConfig 0 configs
