@@ -41,12 +41,25 @@ IMG_NAME=$($PY build/image/fetch.py --build-id "$BUILD_ID" --target "$TARGET" --
 IMG_ZIP="$WORK/$IMG_NAME"
 OTO_ZIP="$WORK/otatools.zip"
 HOST_PKG="$WORK/cvd-host_package.tar.gz"
+# secure_env 是 host 架构二进制（x86_64 Linux），必须从 x86_64 target 的 host package 取。
+# arm64 target 的 cvd-host_package 里的 secure_env 是 aarch64 Android ELF，x86_64 runner 无法执行。
+HOST_TARGET="${HOST_TARGET:-aosp_cf_x86_64_phone-userdebug}"
 mkdir -p "$WORK" "$OUT"
 
 log "下载产物 (build_id=$BUILD_ID, img=$IMG_NAME)"
 downloads=("$IMG_NAME" "otatools.zip")
 if [ "$BOOT_TEST" = "1" ]; then
-  downloads+=("cvd-host_package.tar.gz")
+  log "从 x86_64 target 下载 host package (secure_env 需为 x86_64 Linux 二进制)"
+  HOST_BUILD_ID=$("$PY" - "$BRANCH" "$HOST_TARGET" <<'EOF'
+import os, sys
+sys.path.insert(0, "build/image")
+from fetch import resolve_build_id
+print(resolve_build_id(sys.argv[1], sys.argv[2]))
+EOF
+  )
+  $PY build/image/fetch.py --build-id "$HOST_BUILD_ID" --target "$HOST_TARGET" \
+    --out "$WORK" --download "cvd-host_package.tar.gz"
+  HOST_PKG="$WORK/cvd-host_package.tar.gz"
 fi
 $PY build/image/fetch.py --build-id "$BUILD_ID" --target "$TARGET" \
   --out "$WORK" --download "${downloads[@]}"

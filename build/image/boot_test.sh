@@ -65,9 +65,15 @@ mkdir -p "$HOST_DIR"
 tar -xzf "$HOST_PKG" -C "$HOST_DIR"
 [ -x "$HOST_DIR/bin/secure_env" ] \
   || { echo "[boot-test] 主机包缺少 bin/secure_env" >&2; exit 2; }
+# 诊断：打印 secure_env 的 ELF 架构（避免再踩 aarch64 二进制跑在 x86_64 上的坑）
+log "secure_env 格式: $(file "$HOST_DIR/bin/secure_env" 2>/dev/null || echo 'file 命令不可用')"
+log "secure_env 大小: $(stat -c %s "$HOST_DIR/bin/secure_env" 2>/dev/null || echo unknown)"
 
 rm -f "$WORK/keymaster.in" "$WORK/keymaster.out" "$WORK/unused.in" "$WORK/unused.out"
 mkfifo "$WORK/keymaster.in" "$WORK/keymaster.out"
+# -chardev pipe 的 path 是双向单一路径：QEMU 打开它作为唯一通道。
+# secure_env 侧需要两个方向（keymaster.in 读 / keymaster.out 写），
+# 因此 chardev 直接用 keymaster.in，keymaster.out 仅作为 guest→宿主方向的占位。
 python3 build/image/run_secure_env.py \
   --secure-env "$HOST_DIR/bin/secure_env" \
   --work-dir "$WORK" \
@@ -88,7 +94,7 @@ SECURE_ENV_PID=$!
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${ADB_PORT}-:5555" \
   -device usb-net,netdev=net0 \
   -serial "file:$SERIAL" \
-  -chardev "pipe,id=keymaster,path=$WORK/keymaster" \
+  -chardev "pipe,id=keymaster,path=$WORK/keymaster.in" \
   -serial chardev:keymaster \
   -monitor none \
   > "$WORK/qemu.log" 2>&1 &
