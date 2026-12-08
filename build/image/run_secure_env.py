@@ -25,12 +25,12 @@ def main():
     keepalive = []
     keymint_in = open_fifo(os.path.join(args.work_dir, "keymint.in"))
     subsystem_fds = []
-    for _ in range(5):
+    for _ in range(6):
         child, parent = keep_open_pair()
         keepalive.append(parent)
         subsystem_fds.append(child)
 
-    keymaster, gatekeeper, oemlock, control, confui = subsystem_fds
+    keymaster, gatekeeper, oemlock, control, confui, kernel_events = subsystem_fds
     pass_fds = [
         keymint_in.fileno(),
         *(sock.fileno() for sock in subsystem_fds),
@@ -56,6 +56,11 @@ def main():
     # host→guest 读，同一 fd 读写。
     # keymaster（C++ KeyMint TA，hvc3）本轮不接 guest（镜像无 keymaster HAL
     # 启动记录），用独立 socketpair 保持打开即可；gatekeeper/oemlock 同理。
+    # kernel_events_fd：run 48051164872 实证 secure_env 因未传该 flag 在
+    # DupFdFlag() 处 CHECK(fd != -1) 崩溃（keymint 线程已启动后立刻死掉），
+    # 导致 guest keymint-rust HAL 无人应答而 panic、keystore2 卡死。传一个
+    # 无人写入的 socketpair 即可：StartKernelEventMonitor 会一直阻塞在
+    # ReadEvent 上，不会触发 snapshot 重启逻辑。
     command = [
         args.secure_env,
         f"--keymaster_fd_in={keymaster.fileno()}",
@@ -67,6 +72,7 @@ def main():
         f"--oemlock_fd_in={oemlock.fileno()}",
         f"--oemlock_fd_out={oemlock.fileno()}",
         f"--confui_server_fd={confui.fileno()}",
+        f"--kernel_events_fd={kernel_events.fileno()}",
         "--tpm_impl=in_memory",
         "--keymint_impl=software",
         "--gatekeeper_impl=software",
