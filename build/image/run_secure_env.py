@@ -44,23 +44,28 @@ def main():
         library_dir += ":" + env["LD_LIBRARY_PATH"]
     env["LD_LIBRARY_PATH"] = library_dir
 
+    # 该 build 的 secure_env 为旧版本，仅支持以下 flag（run 48040979811 实证：
+    # 传 --snapshot_control_fd 报 "unknown command line flag"）。
+    # QEMU -chardev pipe 只有一条双向路径（keymaster.in FIFO）：
+    #   guest KeyMint 请求: ttyAMA1 -> QEMU -> 写入 keymaster.in -> secure_env 读 (fd_in)
+    #   secure_env 响应:   写入 keymaster.in (fd_out) -> QEMU 读 -> guest ttyAMA1
+    # 因此 keymint 的 in/out 必须指向同一条 FIFO；keymaster.out 无对端，不使用。
+    # gatekeeper/oemlock 用独立 socketpair（无 guest 对端，保持打开即可）。
     command = [
         args.secure_env,
         f"--keymaster_fd_in={keymaster.fileno()}",
         f"--keymaster_fd_out={keymaster.fileno()}",
-        f"--keymint_fd_in={keymaster_out.fileno()}",
+        f"--keymint_fd_in={keymaster_in.fileno()}",
         f"--keymint_fd_out={keymaster_in.fileno()}",
         f"--gatekeeper_fd_in={gatekeeper.fileno()}",
         f"--gatekeeper_fd_out={gatekeeper.fileno()}",
         f"--oemlock_fd_in={oemlock.fileno()}",
         f"--oemlock_fd_out={oemlock.fileno()}",
-        f"--snapshot_control_fd={control.fileno()}",
-        f"--kernel_events_fd={control.fileno()}",
         f"--confui_server_fd={confui.fileno()}",
         "--tpm_impl=in_memory",
-        "--keymint_impl=tpm",
-        "--gatekeeper_impl=tpm",
-        "--oemlock_impl=tpm",
+        "--keymint_impl=software",
+        "--gatekeeper_impl=software",
+        "--oemlock_impl=software",
     ]
     return subprocess.run(command, env=env, pass_fds=pass_fds, check=False).returncode
 
