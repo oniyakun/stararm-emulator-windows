@@ -69,6 +69,27 @@ tar -xzf "$HOST_PKG" -C "$HOST_DIR"
 log "secure_env 格式: $(file "$HOST_DIR/bin/secure_env" 2>/dev/null || echo 'file 命令不可用')"
 log "secure_env 大小: $(stat -c %s "$HOST_DIR/bin/secure_env" 2>/dev/null || echo unknown)"
 
+# secure_env 启动时经 DefaultSubprocessLogging -> CuttlefishConfig::Get() 强制读取
+# cuttlefish 配置文件（CUTTLEFISH_CONFIG_FILE，缺省 $HOME/.cuttlefish_config.json），
+# 不存在即 CHECK 失败退出；且日志目标文件以 O_CREAT 打开但不会自动创建父目录。
+# 这里生成最小合法配置（run_as_daemon=false 走 stderr+文件双写）。
+CVD_ROOT="$WORK/cf-root"
+mkdir -p "$CVD_ROOT/instances/cvd-1/logs" "$CVD_ROOT/instances_uds"
+CFG="$WORK/cuttlefish_config.json"
+cat > "$CFG" <<EOF
+{
+  "root_dir": "$CVD_ROOT",
+  "instances_uds_dir": "$CVD_ROOT/instances_uds",
+  "instances": {
+    "1": {
+      "run_as_daemon": false
+    }
+  }
+}
+EOF
+export CUTTLEFISH_CONFIG_FILE="$CFG"
+log "cuttlefish 配置: $CFG"
+
 rm -f "$WORK/keymaster.in" "$WORK/keymaster.out" "$WORK/unused.in" "$WORK/unused.out"
 mkfifo "$WORK/keymaster.in" "$WORK/keymaster.out"
 # -chardev pipe 的 path 是双向单一路径：QEMU 打开它作为唯一通道。
