@@ -23,8 +23,7 @@ def main():
     args = parser.parse_args()
 
     keepalive = []
-    keymaster_in = open_fifo(os.path.join(args.work_dir, "keymaster.in"))
-    keymaster_out = open_fifo(os.path.join(args.work_dir, "keymaster.out"))
+    keymint_in = open_fifo(os.path.join(args.work_dir, "keymint.in"))
     subsystem_fds = []
     for _ in range(5):
         child, parent = keep_open_pair()
@@ -33,8 +32,7 @@ def main():
 
     keymaster, gatekeeper, oemlock, control, confui = subsystem_fds
     pass_fds = [
-        keymaster_in.fileno(),
-        keymaster_out.fileno(),
+        keymint_in.fileno(),
         *(sock.fileno() for sock in subsystem_fds),
     ]
     env = os.environ.copy()
@@ -46,17 +44,24 @@ def main():
 
     # 该 build 的 secure_env 为旧版本，仅支持以下 flag（run 48040979811 实证：
     # 传 --snapshot_control_fd 报 "unknown command line flag"）。
-    # QEMU -chardev pipe 只有一条双向路径（keymaster.in FIFO）：
-    #   guest KeyMint 请求: ttyAMA1 -> QEMU -> 写入 keymaster.in -> secure_env 读 (fd_in)
-    #   secure_env 响应:   写入 keymaster.in (fd_out) -> QEMU 读 -> guest ttyAMA1
-    # 因此 keymint 的 in/out 必须指向同一条 FIFO；keymaster.out 无对端，不使用。
-    # gatekeeper/oemlock 用独立 socketpair（无 guest 对端，保持打开即可）。
+    # run 48047732685 实证：PL011 串口（ttyAMA1）方案死路——SELinux 只放行
+    # keymint_device 标签的 /dev/hvc11，符号链接指向 serial_device 被拒且无法
+    # chmod；keymint-rust HAL 打开失败即 panic（oneshot 不重启）→ keystore2
+    # 连不上 KeyMint 崩溃 → 系统卡死在开机。定案改用官方 virtio-console：
+    # QEMU -device virtconsole 把 keymint.in FIFO 接成 guest /dev/hvc11，镜像
+    # ueventd.rc 预置 0666 + file_contexts 预置 keymint_device 标签 +
+    # hal_keymint_rust.te 放行，sepolicy 现成。
+    # QEMU `pipe` chardev 单路径即双向通道（启动时 O_RDWR 打开 FIFO），因此
+    # keymint 的 in/out 必须指向同一条 FIFO（keymint.in）；guest→host 写、
+    # host→guest 读，同一 fd 读写。
+    # keymaster（C++ KeyMint TA，hvc3）本轮不接 guest（镜像无 keymaster HAL
+    # 启动记录），用独立 socketpair 保持打开即可；gatekeeper/oemlock 同理。
     command = [
         args.secure_env,
         f"--keymaster_fd_in={keymaster.fileno()}",
         f"--keymaster_fd_out={keymaster.fileno()}",
-        f"--keymint_fd_in={keymaster_in.fileno()}",
-        f"--keymint_fd_out={keymaster_in.fileno()}",
+        f"--keymint_fd_in={keymint_in.fileno()}",
+        f"--keymint_fd_out={keymint_in.fileno()}",
         f"--gatekeeper_fd_in={gatekeeper.fileno()}",
         f"--gatekeeper_fd_out={gatekeeper.fileno()}",
         f"--oemlock_fd_in={oemlock.fileno()}",

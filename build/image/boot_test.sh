@@ -90,11 +90,23 @@ EOF
 export CUTTLEFISH_CONFIG_FILE="$CFG"
 log "cuttlefish 配置: $CFG"
 
-rm -f "$WORK/keymaster.in" "$WORK/keymaster.out" "$WORK/unused.in" "$WORK/unused.out"
-mkfifo "$WORK/keymaster.in" "$WORK/keymaster.out"
-# -chardev pipe 的 path 是双向单一路径：QEMU 打开它作为唯一通道。
-# secure_env 侧需要两个方向（keymaster.in 读 / keymaster.out 写），
-# 因此 chardev 直接用 keymaster.in，keymaster.out 仅作为 guest→宿主方向的占位。
+rm -f "$WORK/keymaster.in" "$WORK/gatekeeper.in" "$WORK/oemlock.in" "$WORK/keymint.in" \
+      "$WORK/keymaster.out" "$WORK/unused.in" "$WORK/unused.out"
+mkfifo "$WORK/keymaster.in" "$WORK/gatekeeper.in" "$WORK/oemlock.in" "$WORK/keymint.in"
+# KeyMint 走官方 Cuttlefish 的 virtio-console 接线（run 48047732685 实证 PL011
+# 串口方案死路：SELinux 只放行 keymint_device 标签的 /dev/hvc11，符号链接指向
+# serial_device 被拒且无法 chmod；guest keymint-rust HAL 打开失败即 panic，
+# oneshot 不重启 → keystore2 连不上 KeyMint 崩溃 → 系统卡死在开机）。
+# virtio-console 由 guest 内核 virtio_console.ko 自动创建 /dev/hvcN 节点，
+# 镜像 ueventd.rc 预置 /dev/hvc11 0666 + file_contexts 预置 keymint_device
+# 标签 + hal_keymint_rust.te 放行 → sepolicy 现成，无需镜像侧改动。
+# hvcN 编号 = virtconsole 设备创建顺序（guest 按 PCI 顺序枚举）：
+#   hvc0=kernel log（file，只读）, hvc1=serial console, hvc2=logcat（file）,
+#   hvc3=keymaster, hvc4=gatekeeper, hvc5=bt(sink), hvc6/hvc7=gnss/location(sinks),
+#   hvc8=confui(sink), hvc9=uwb(sink), hvc10=oemlock, hvc11=keymint,
+#   hvc12=nfc(sink), hvc13=sensors(sink), hvc14+=sinks
+# 官方契约（qemu_manager.cpp）：单条 `pipe` chardev 路径即双向通道；
+# -chardev pipe 在 QEMU 启动时以 O_RDWR 打开 FIFO，不阻塞，无需预开写端。
 python3 build/image/run_secure_env.py \
   --secure-env "$HOST_DIR/bin/secure_env" \
   --work-dir "$WORK" \
@@ -114,9 +126,37 @@ SECURE_ENV_PID=$!
   -device qemu-xhci,id=xhci \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${ADB_PORT}-:5555" \
   -device usb-net,netdev=net0 \
-  -serial "file:$SERIAL" \
-  -chardev "pipe,id=keymaster,path=$WORK/keymaster.in" \
-  -serial chardev:keymaster \
+  -chardev "file,id=serial0,path=$SERIAL" \
+  -device "virtio-serial-pci-non-transitional,max_ports=31,id=virtio-serial" \
+  -chardev "file,id=hvc0,path=$SERIAL,append=on" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc0" \
+  -chardev "null,id=hvc1" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc1" \
+  -chardev "file,id=hvc2,path=$SERIAL,append=on" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc2" \
+  -chardev "pipe,id=hvc3,path=$WORK/keymaster.in" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc3" \
+  -chardev "pipe,id=hvc4,path=$WORK/gatekeeper.in" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc4" \
+  -chardev "null,id=hvc5" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc5" \
+  -chardev "null,id=hvc6" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc6" \
+  -chardev "null,id=hvc7" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc7" \
+  -chardev "null,id=hvc8" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc8" \
+  -chardev "null,id=hvc9" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc9" \
+  -chardev "pipe,id=hvc10,path=$WORK/oemlock.in" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc10" \
+  -chardev "pipe,id=hvc11,path=$WORK/keymint.in" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc11" \
+  -chardev "null,id=hvc12" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc12" \
+  -chardev "null,id=hvc13" \
+  -device "virtconsole,bus=virtio-serial.0,chardev=hvc13" \
+  -serial chardev:serial0 \
   -monitor none \
   > "$WORK/qemu.log" 2>&1 &
 QPID=$!
