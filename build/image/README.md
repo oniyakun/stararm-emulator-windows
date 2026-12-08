@@ -18,7 +18,11 @@ fetch.py ──► assemble.sh ──► mkimage.py ──► boot_test.sh
 | `assemble.sh` | `lpunpack` 拆 `super.img` → 挂载 system/vendor/product/… 合并为一棵根树 → 合入 `init_boot`/`vendor_boot` ramdisk（得 `/init`）→ 写 `fstab.stararm`/adbd 属性 → `mkuserimg_mke2fs` 打成单 ext4 |
 | `mkimage.py` | 生成 `image.json`、打包 `<image_id>.zip`、`--max-gb` 发布门禁（默认 1.9GB，GitHub Release 上限 2GiB） |
 | `boot_test.sh` | 按 `core/qemu_manager.py build_args` 契约用 TCG 启动，轮询 `adb shell getprop sys.boot_completed`；`serial.log`/`qemu.log` 留档 |
+| `run_secure_env.py` | 为 Cuttlefish `secure_env` 准备 File Descriptor，并把 KeyMint 通道接到 QEMU 第二串口 |
 | `build.sh` | 串联以上步骤；环境变量见脚本头部（`BRANCH/TARGET/BUILD_ID/IMAGE_ID/PRUNE/BOOT_TEST/MAX_GB`…） |
+
+启动冒烟会从同一 AOSP 构建下载 `cvd-host_package.tar.gz`，并将 `secure_env` 接到第二个 QEMU 串口。镜像内的
+`init.stararm.rc` 把 `/dev/hvc11` 映射到该串口，用于补齐 Cuttlefish Rust KeyMint HAL 所需的主机安全服务。
 
 ## 本地用法（需 Linux + 免密 sudo + ≥20GB 空闲盘）
 
@@ -65,7 +69,7 @@ Actions → **build-image** → `Run workflow`：
 | 串口 `reboot,apexd-failed`（apexd SIGABRT 于 `GetSessionsDir`，post-fs-data mkdir 报 EROFS） | /data 未挂载 → `mount_all` 必须写在 `init.${ro.hardware}.rc`（`assemble.sh` 已内置 `init.stararm.rc`）；另需删 `/system/bin/recovery` 防 `InRecovery()` 使默认 fstab 搜索失效 |
 | 串口 `Cannot add a device manifest to a framework manifest` / `Cannot add a framework manifest to a device manifest` + zygote 秒退 exit1 | VINTF 片段分两类：`android.hardware.*` 是设备侧（须在 vendor），其余（如 `android.system.suspend-service.xml`）是框架侧（须留在 system）；混放会导致一侧 manifest 解析整体失败（NULL VINTF）→ servicemanager 查不到 HAL → zygote crash-loop |
 | zygote 反复重启、SF SIGABRT `couldn't find an OpenGL ES implementation` / `no suitable EGLConfig found` / `HWC did not hotplug` | 七轮实证递进：① 712eb10 无 `ro.boot.*` 属性 → EGL not found；② fd3746a `egl=mesa` 无 `/dev/dri` → 0 configs；③ 7e16fa6 **vkms.ko 加载成功** + minigbm allocator 正常开 card0，但 mesa(android) 需 virgl/venus → mesa 死路；④ fb6e4c8 `egl=angle` 仍 0 configs；⑤ 8fa65e9 串口探针定案：无 icd.d json（`vulkan.pastel.so` 在镜像内仅缺 json）→ 注入双 ICD → **EGL 错误全消失**；⑥ 41e94a7 `HWC did not hotplug` —— hwc3 读 `ro.vendor.hwcomposer.*`（缺 CF 映射）且 DrmClient 只认 virtio-gpu → **mode=noop + finder=noop**；⑦ 67733db **SF 存活 + system_server 已 fork**，但 `/data` 未挂载（tombstoned crash-loop）—— nvme1 探测了却无 nvme1n1：GKI NVMe 多路径把两块标识全同的 QEMU 盘去重 → **`nvme.multipath=0`** |
-| boot_service/gatekeeper/oemlock/keymint 反复 SIGABRT/连接失败 | 全为宿主依赖（无宿主 socket/`/dev/hvc11`，内核无 `VIRTIO_CONSOLE` 且 vendor_dlkm 无对应模块）→ `assemble.sh` `disable_rc` 已停 `*boot-service*`/`*gatekeeper-service.remote*`/`*oemlock-service.remote*`/`*keymint-service.rust*`（712eb10 serial 计数 ×495/×411/×454/×1） |
+| boot_service/gatekeeper/oemlock/keymint 反复 SIGABRT/连接失败 | `assemble.sh` 停用当前内核无法支持的其他宿主 HAL；`boot_test.sh` 用 `cvd-host_package.tar.gz` 中的 `secure_env` 为 Rust KeyMint 提供 `/dev/hvc11` 后端，诊断日志写入 `secure_env.log` |
 | 特权域被拒 | 保持 `androidboot.selinux=permissive`；后续可做 sepolicy 定制 |
 | zip 超 1.9GB | 增大 `PRUNE`（如 `system/media`、32 位库、预置 APK）后重建 |
 | 磁盘不足 | workflow 已在开头删除 Android SDK/dotnet 等（约 +15GB）；`assemble.sh` 会在解包后即时删除 `super`/`parts` |

@@ -19,6 +19,7 @@ SMP="${SMP:-4}"
 ADB_PORT="${ADB_PORT:-5555}"
 QEMU="${QEMU:-qemu-system-aarch64}"
 ADB="${ADB:-adb}"
+HOST_PKG="${HOST_PKG:-}"
 
 # qemu-img -b 的相对 backing 路径按新 qcow2 所在目录解析 → DIST 须为绝对路径
 case "$DIST" in /*) : ;; *) DIST="$PWD/$DIST" ;; esac
@@ -35,11 +36,15 @@ fail() {
   grep -E -m 30 'Kernel panic|BUG:|Unable to handle|Reboot start, reason|NULL VINTF|VINTF parse error|Abort message|Service .zygote. \(pid|STARARM_BOOT_COMPLETED|sys.boot_completed' "$SERIAL" 2>/dev/null | tail -n 60 || true
   echo "--- qemu.log 尾部 ---"
   tail -n 40 "$WORK/qemu.log" 2>/dev/null || true
+  echo "--- secure_env.log 尾部 ---"
+  tail -n 60 "$WORK/secure_env.log" 2>/dev/null || true
   exit 1
 }
 
 [ -f "$DIST/Image" ] && [ -f "$DIST/system.img" ] && [ -f "$DIST/image.json" ] \
   || { echo "[boot-test] 缺少 $DIST/{Image,system.img,image.json}" >&2; exit 2; }
+[ -n "$HOST_PKG" ] && [ -f "$HOST_PKG" ] \
+  || { echo "[boot-test] 缺少 cvd-host_package.tar.gz" >&2; exit 2; }
 command -v "$QEMU" >/dev/null || { echo "[boot-test] 未安装 $QEMU" >&2; exit 2; }
 command -v "$ADB" >/dev/null || { echo "[boot-test] 未安装 adb" >&2; exit 2; }
 
@@ -54,6 +59,21 @@ qemu-img create -f qcow2 "$WORK/data.qcow2" 8G >/dev/null
 SERIAL="$WORK/serial.log"
 : > "$SERIAL"
 
+HOST_DIR="$WORK/cvd-host"
+rm -rf "$HOST_DIR"
+mkdir -p "$HOST_DIR"
+tar -xzf "$HOST_PKG" -C "$HOST_DIR"
+[ -x "$HOST_DIR/bin/secure_env" ] \
+  || { echo "[boot-test] 主机包缺少 bin/secure_env" >&2; exit 2; }
+
+rm -f "$WORK/keymaster.in" "$WORK/keymaster.out" "$WORK/unused.in" "$WORK/unused.out"
+mkfifo "$WORK/keymaster.in" "$WORK/keymaster.out"
+python3 build/image/run_secure_env.py \
+  --secure-env "$HOST_DIR/bin/secure_env" \
+  --work-dir "$WORK" \
+  > "$WORK/secure_env.log" 2>&1 &
+SECURE_ENV_PID=$!
+
 "$QEMU" \
   -M virt -cpu cortex-a76 -smp "$SMP" -m "${MEM_MB}M" \
   -accel tcg,thread=multi -name stararm-ci \
@@ -67,24 +87,28 @@ SERIAL="$WORK/serial.log"
   -device qemu-xhci,id=xhci \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${ADB_PORT}-:5555" \
   -device usb-net,netdev=net0 \
-  -serial "file:$SERIAL" -monitor none \
+  -serial "file:$SERIAL" \
+  -chardev "pipe,id=keymaster,path=$WORK/keymaster" \
+  -serial chardev:keymaster \
+  -monitor none \
   > "$WORK/qemu.log" 2>&1 &
 QPID=$!
-trap 'kill $QPID 2>/dev/null || true; wait $QPID 2>/dev/null || true' EXIT
+trap 'kill $QPID $SECURE_ENV_PID 2>/dev/null || true; wait $QPID $SECURE_ENV_PID 2>/dev/null || true' EXIT
 log "qemu pid=$QPID，超时 ${BOOT_TIMEOUT}s"
 
 "$ADB" start-server >/dev/null 2>&1 || true
 deadline=$(( $(date +%s) + BOOT_TIMEOUT ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
   kill -0 "$QPID" 2>/dev/null || fail "qemu 提前退出（检查 kernel/驱动/启动参数）"
+  kill -0 "$SECURE_ENV_PID" 2>/dev/null || fail "secure_env 提前退出（检查 secure_env.log）"
   # 主判定：串口标记（init.stararm.rc 于 sys.boot_completed=1 写入；usb-net RNDIS 不可用，adb 通常不可达）
   if grep -q 'STARARM_BOOT_COMPLETED=1' "$SERIAL" 2>/dev/null; then
     log "启动成功: serial 出现 STARARM_BOOT_COMPLETED=1"
     "$ADB" connect "127.0.0.1:${ADB_PORT}" >/dev/null 2>&1 || true
     "$ADB" -s "127.0.0.1:${ADB_PORT}" shell getprop ro.build.fingerprint 2>/dev/null \
       | tr -d '\r' | tee "$WORK/boot-fingerprint.txt" || true
-    kill "$QPID" 2>/dev/null || true
-    wait "$QPID" 2>/dev/null || true
+    kill "$QPID" "$SECURE_ENV_PID" 2>/dev/null || true
+    wait "$QPID" "$SECURE_ENV_PID" 2>/dev/null || true
     trap - EXIT
     log "serial 日志: $SERIAL"
     exit 0
@@ -97,8 +121,8 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     "$ADB" -s "127.0.0.1:${ADB_PORT}" shell getprop ro.build.fingerprint 2>/dev/null \
       | tr -d '\r' | tee "$WORK/boot-fingerprint.txt" || true
     "$ADB" disconnect "127.0.0.1:${ADB_PORT}" >/dev/null 2>&1 || true
-    kill "$QPID" 2>/dev/null || true
-    wait "$QPID" 2>/dev/null || true
+    kill "$QPID" "$SECURE_ENV_PID" 2>/dev/null || true
+    wait "$QPID" "$SECURE_ENV_PID" 2>/dev/null || true
     trap - EXIT
     log "serial 日志: $SERIAL"
     exit 0

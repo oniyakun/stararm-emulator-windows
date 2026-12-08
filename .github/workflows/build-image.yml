@@ -106,6 +106,7 @@ jobs:
           mkdir -p logs
           cp -f .work/serial.log logs/ 2>/dev/null || true
           cp -f .work/qemu.log logs/ 2>/dev/null || true
+          cp -f .work/secure_env.log logs/ 2>/dev/null || true
           cp -f .work/boot-fingerprint.txt logs/ 2>/dev/null || true
           df -h > logs/df.txt || true
 
@@ -118,12 +119,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: 上传镜像包
-        if: success()
+      - name: 查找已组装的镜像包
+        if: always()
+        id: candidate
+        run: |
+          candidate=$(find dist -maxdepth 1 -type f -name '*.zip' -print -quit 2>/dev/null || true)
+          echo "path=$candidate" >> "$GITHUB_OUTPUT"
+
+      - name: 上传镜像候选包
+        if: ${{ always() && steps.candidate.outputs.path != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.image_id }}
-          path: dist/${{ inputs.image_id }}.zip
+          name: image-candidate-${{ inputs.image_id }}
+          path: ${{ steps.candidate.outputs.path }}
           if-no-files-found: error
           retention-days: 30
 

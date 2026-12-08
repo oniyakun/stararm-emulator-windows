@@ -230,6 +230,8 @@ cat > "$STAGING/init.stararm.rc" <<'EOF'
 on early-init
     setprop ro.vendor.hwcomposer.mode ${ro.boot.hardware.hwcomposer.mode}
     setprop ro.vendor.hwcomposer.display_finder_mode ${ro.boot.hardware.hwcomposer.display_finder_mode}
+    mkdir /dev 0755 root root
+    symlink /dev/ttyAMA1 /dev/hvc11
 
 on post-fs
     # run fd3746a 实证：mesa EGL 已能 eglGetDisplay/Initialize，但 chooseConfig 0 configs
@@ -259,7 +261,7 @@ on late-fs
 on property:sys.boot_completed=1
     write /dev/console STARARM_BOOT_COMPLETED=1
 EOF
-log "已写入 /init.stararm.rc（post-fs 加载 vkms 软 DRM + late-fs 挂载 /data + boot_completed 串口标记）"
+log "已写入 /init.stararm.rc（KeyMint 串口映射 + post-fs 加载 vkms 软 DRM + late-fs 挂载 /data + boot_completed 串口标记）"
 # libfstab InRecovery() 只探测 /system/bin/recovery 或 /sbin/recovery 是否存在；存在则所有
 # ReadDefaultFstab 走 /etc/recovery.fstab 并落空（实证 run 38325957483 19.09s 日志：
 # "failed to load fstab from : '/etc/recovery.fstab'" + "failed to find device default fstab"）。
@@ -326,8 +328,8 @@ fi
 # vkms 纯软 DRM 已由 init.stararm.rc post-fs 加载 → minigbm/allocator 恢复启用。
 #   *boot-service*：SIGABRT(impl_.Init) ×495（run 712eb10，无 boot 分区设备）
 #   *gatekeeper-service.remote* / *oemlock-service.remote*：连接失败 ×411/×454（宿主侧依赖）
-#   *keymint-service.rust*：SIGABRT 打开 /dev/hvc11 失败（CF 宿主 virtio-console 通道，
-#     内核无 VIRTIO_CONSOLE 且 vendor_dlkm 无 virtio_console.ko → 永不可用）
+#   *keymint-service.rust*：保留启用；boot_test.sh 把 /dev/hvc11 映射到 QEMU 第二串口并由
+#     secure_env 提供主机 KeyMint TA。
 # hwc3.rc（ranchu composer）保持启用：run 712eb10 实证 device VINTF 修复后 ranchu 已能
 # 注册（fd3746a serial "Found ... composer3.IComposer/default in device VINTF"）。
 # system-suspend 的 register -3 属框架 manifest 解析失败的下游（VINTF 修复后预期消失），其 rc
@@ -345,7 +347,6 @@ disable_rc() {
 disable_rc '*boot-service*'          'boot HAL impl_.Init SIGABRT ×495（无 boot 分区设备）'
 disable_rc '*gatekeeper-service.remote*' '宿主侧 gatekeeper 连接失败 ×411'
 disable_rc '*oemlock-service.remote*'    '宿主侧 oemlock 连接失败 ×454'
-disable_rc '*keymint-service.rust*'  '需 /dev/hvc11 宿主通道（内核无 VIRTIO_CONSOLE 亦无对应模块）'
 
 # 诊断：EGL/Vulkan/gralloc/mapper/allocator 文件全分区清单（run fd3746a head-60 截断于
 # system/lib —— 本轮扩到 300 并补 vulkan ICD json/libvk*；运行时真相以 init.stararm.rc

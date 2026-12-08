@@ -40,11 +40,16 @@ IMG_NAME=$($PY build/image/fetch.py --build-id "$BUILD_ID" --target "$TARGET" --
 [ -n "$IMG_NAME" ] || { echo "[build] 未找到 $TARGET 的 img zip（build_id=$BUILD_ID）" >&2; exit 1; }
 IMG_ZIP="$WORK/$IMG_NAME"
 OTO_ZIP="$WORK/otatools.zip"
+HOST_PKG="$WORK/cvd-host_package.tar.gz"
 mkdir -p "$WORK" "$OUT"
 
 log "下载产物 (build_id=$BUILD_ID, img=$IMG_NAME)"
+downloads=("$IMG_NAME" "otatools.zip")
+if [ "$BOOT_TEST" = "1" ]; then
+  downloads+=("cvd-host_package.tar.gz")
+fi
 $PY build/image/fetch.py --build-id "$BUILD_ID" --target "$TARGET" \
-  --out "$WORK" --download "$IMG_NAME" "otatools.zip"
+  --out "$WORK" --download "${downloads[@]}"
 
 # ---- 2. 组装 ----
 log "组装根分区镜像"
@@ -66,9 +71,14 @@ $PY build/image/mkimage.py --dir "$OUT" --id "$IMAGE_ID" --name "$IMAGE_NAME" \
 # ---- 4. 启动冒烟（可选）----
 if [ "$BOOT_TEST" = "1" ]; then
   log "启动冒烟测试（TCG）"
-  DIST="$OUT" WORK="$WORK" bash build/image/boot_test.sh
+  DIST="$OUT" WORK="$WORK" HOST_PKG="$HOST_PKG" bash build/image/boot_test.sh
 else
   log "跳过启动冒烟（BOOT_TEST=0）"
+fi
+
+if [ "$KEEP_INPUTS" != "1" ] && [ "$BOOT_TEST" = "1" ]; then
+  rm -f "$HOST_PKG"
+  rm -rf "$WORK/cvd-host"
 fi
 
 log "完成: $ZIP_OUT"
